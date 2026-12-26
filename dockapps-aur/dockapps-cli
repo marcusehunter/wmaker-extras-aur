@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+"""CLI manager to browse, build, and install dockapps from PKGBUILDs."""
+
+import argparse
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent
+PODMAN_IMAGE = "localhost/dockapps-builder:latest"
+
+
+def parse_pkgbuild(pkgbuild_path: Path) -> dict:
+    """Extract metadata fields from a PKGBUILD file."""
+    text = pkgbuild_path.read_text(errors="replace")
+    info = {
+        "dir": pkgbuild_path.parent.name,
+        "path": pkgbuild_path,
+        "pkgname": pkgbuild_path.parent.name.lower(),
+        "pkgver": "1.0",
+        "pkgdesc": "",
+        "license": "",
+        "depends": [],
+        "makedepends": [],
+    }
+    for key in ("pkgname", "pkgver", "pkgdesc"):
+        m = re.search(rf"^{key}=(.+)$", text, re.M)
+        if m:
+            val = m.group(1).strip()
+            if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
+                val = val[1:-1]
+            info[key] = val
+    for key in ("depends", "makedepends", "license"):
+        m = re.search(rf"^{key}=\(([^)]*)\)", text, re.M)
+        if m:
+            items = shlex.split(m.group(1))
+            if key == "license":
+                info[key] = ", ".join(items)
+            else:
+                info[key] = items
+    return info
+
+
+def discover_dockapps() -> list[dict]:
+    """Return sorted list of all dockapp metadata dicts in the repo."""
+    apps = []
+    for entry in sorted(REPO_ROOT.iterdir(), key=lambda p: p.name.lower()):
+        if entry.is_dir() and not entry.name.startswith("."):
+            pb = entry / "PKGBUILD"
+            if pb.is_file():
+                apps.append(parse_pkgbuild(pb))
+    return apps
+
+
+def get_installed_packages(use_podman: bool = False, container: str = "") -> set[str]:
+    """Query pacman -Qq for installed package names."""
+    cmd = ["pacman", "-Qq"]
+    if use_podman and container:
+        cmd = ["podman", "exec", container] + cmd
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if r.returncode != 0:
+        return set()
+    return set(r.stdout.splitlines())
+
+
+def resolve_app(query: str, apps: list[dict]) -> dict | None:
+    """Match an app by directory name or pkgname (case-insensitive)."""
+    q = query.strip().lower()
+    for a in apps:
+        if a["dir"].lower() == q or a["pkgname"].lower() == q:
+            return a
+    return None
+
+
+def ensure_podman_container(name: str = "dockapps-cli-runner") -> str:
+    """Ensure a Podman container from PODMAN_IMAGE is running with /repo mounted."""
+    chk = subprocess.run(["podman", "inspect", "-f", "{{.State.Running}}", name],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if chk.returncode == 0 and chk.stdout.strip() == "true":
+        return name
+    subprocess.run(["podman", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    img_chk = subprocess.run(["podman", "image", "exists", PODMAN_IMAGE])
+    if img_chk.returncode != 0:
+        print(f"Error: Podman image '{PODMAN_IMAGE}' not found.", file=sys.stderr)
+        sys.exit(1)
+    r = subprocess.run([
+        "podman", "run", "-d", "--name", name,
+        "-v", f"{REPO_ROOT}:/repo:ro",
+        PODMAN_IMAGE, "sleep", "infinity"
+    ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r.returncode != 0:
+        print(f"Failed to start Podman container: {r.stdout}", file=sys.stderr)
+        sys.exit(1)
+    return name
+
+
+def build_one(app: dict, install: bool = False, noconfirm: bool = False,
+              use_podman: bool = False, container: str = "",
+              outdir: Path | None = None, clean: bool = True) -> bool:
+    """Build (and optionally install) a single dockapp."""
+    d = app["dir"]
+    action = "Building & installing" if install else "Building"
+    print(f"\n==> {action} {d} ({app['pkgname']} {app['pkgver']})...")
+
+    if use_podman:
+        cname = container or ensure_podman_container()
+        nc = "--noconfirm" if noconfirm else ""
+        mk_cmd = (
+            f"rm -rf /tmp/b/{shlex.quote(d)} /tmp/mk/{shlex.quote(d)} && "
+            f"mkdir -p /tmp/b/{shlex.quote(d)} /tmp/mk/{shlex.quote(d)} && "
+            f"cp -a /repo/{shlex.quote(d)}/. /tmp/b/{shlex.quote(d)}/ && "
+            f"cd /tmp/b/{shlex.quote(d)} && "
+            f"BUILDDIR=/tmp/mk/{shlex.quote(d)} makepkg -sf {nc}"
+        )
+        if install:
+            mk_cmd += f" && sudo pacman -U {nc} *.pkg.tar.*"
+        r = subprocess.run(["podman", "exec", "-it" if not noconfirm else "-i", cname, "bash", "-c", mk_cmd])
+        if r.returncode == 0 and outdir is not None:
+            outdir.mkdir(parents=True, exist_ok=True)
+            cp = subprocess.run(
+                ["podman", "exec", cname, "bash", "-c", f"ls /tmp/b/{shlex.quote(d)}/*.pkg.tar.*"],
+                stdout=subprocess.PIPE, text=True
+            )
+            for pkg_path in cp.stdout.splitlines():
+                pkg_path = pkg_path.strip()
+                if pkg_path:
+                    subprocess.run(["podman", "cp", f"{cname}:{pkg_path}", str(outdir / Path(pkg_path).name)])
+        return r.returncode == 0
+
+    # Host build using makepkg with clean out-of-tree BUILDDIR
+    with tempfile.TemporaryDirectory(prefix=f"dockapp-{d}-") as tmpdir:
+        tmp = Path(tmpdir)
+        pkgdest = outdir.resolve() if outdir else (tmp / "pkgdest")
+        pkgdest.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["BUILDDIR"] = str(tmp / "build")
+        env["PKGDEST"] = str(pkgdest)
+        cmd = ["makepkg", "-sf"]
+        if install:
+            cmd.append("-i")
+        if noconfirm:
+            cmd.append("--noconfirm")
+        if clean:
+            cmd.append("-c")
+        r = subprocess.run(cmd, cwd=app["path"].parent, env=env)
+        return r.returncode == 0
+
+
+def get_missing_deps(deps: list[str], use_podman: bool = False, container: str = "") -> list[str]:
+    """Return subset of deps not currently satisfied on the system (via pacman -T)."""
+    if not deps:
+        return []
+    cmd = ["pacman", "-T"] + deps
+    if use_podman and container:
+        cmd = ["podman", "exec", container] + cmd
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if r.returncode == 0:
+        return []
+    return [line.strip() for line in r.stdout.splitlines() if line.strip()]
+
+
+def is_in_pacman_repo(pkg: str, use_podman: bool = False, container: str = "") -> bool:
+    """Check if pkg exists in configured pacman sync repositories."""
+    cmd = ["pacman", "-Si", pkg]
+    if use_podman and container:
+        cmd = ["podman", "exec", container] + cmd
+    return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def find_aur_helper() -> str | None:
+    """Return path/name of installed AUR helper (paru or yay) if available."""
+    for helper in ("paru", "yay"):
+        if shutil.which(helper):
+            return helper
+    return None
+
+
+def install_aur_from_snapshot(pkg: str, noconfirm: bool = False,
+                              use_podman: bool = False, container: str = "") -> bool:
+    """Fallback: clone an AUR package and build/install it with makepkg."""
+    nc = "--noconfirm" if noconfirm else ""
+    url = f"https://aur.archlinux.org/{pkg}.git"
+    print(f"==> Building AUR dependency '{pkg}' from {url}...")
+    if use_podman and container:
+        cmd = (
+            f"rm -rf /tmp/aur/{shlex.quote(pkg)} && "
+            f"git clone --depth 1 {shlex.quote(url)} /tmp/aur/{shlex.quote(pkg)} && "
+            f"cd /tmp/aur/{shlex.quote(pkg)} && "
+            f"makepkg -s {nc} && sudo pacman -U --asdeps {nc} *.pkg.tar.*"
+        )
+        return subprocess.run(["podman", "exec", "-i" if noconfirm else "-it", container, "bash", "-c", cmd]).returncode == 0
+
+    with tempfile.TemporaryDirectory(prefix=f"aur-{pkg}-") as tmpdir:
+        cdir = Path(tmpdir) / pkg
+        if subprocess.run(["git", "clone", "--depth", "1", url, str(cdir)]).returncode != 0:
+            return False
+        mk_cmd = ["makepkg", "-s"] + (["--noconfirm"] if noconfirm else [])
+        if subprocess.run(mk_cmd, cwd=cdir).returncode != 0:
+            return False
+        pkgs = sorted(cdir.glob("*.pkg.tar.*"))
+        if not pkgs:
+            return False
+        inst_cmd = ["sudo", "pacman", "-U", "--asdeps"] + (["--noconfirm"] if noconfirm else []) + [str(p) for p in pkgs]
+        return subprocess.run(inst_cmd).returncode == 0
+
+
+def resolve_and_install_deps(targets: list[dict], apps: list[dict],
+                             noconfirm: bool = False, use_podman: bool = False,
+                             container: str = "", outdir: Path | None = None,
+                             clean: bool = True) -> bool:
+    """Install missing repo and AUR dependencies before building targets."""
+    target_names = {a["pkgname"] for a in targets}
+    all_deps: list[str] = []
+    seen: set[str] = set()
+    for a in targets:
+        for d in a["depends"] + a["makedepends"]:
+            if d not in target_names and d not in seen:
+                seen.add(d)
+                all_deps.append(d)
+
+    missing = get_missing_deps(all_deps, use_podman=use_podman, container=container)
+    if not missing:
+        return True
+
+    repo_deps = []
+    aur_deps = []
+    for d in missing:
+        if is_in_pacman_repo(d, use_podman=use_podman, container=container):
+            repo_deps.append(d)
+        else:
+            aur_deps.append(d)
+
+    if repo_deps:
+        print(f"==> Installing repo dependencies via pacman: {', '.join(repo_deps)}")
+        cmd = (["podman", "exec", "-i" if noconfirm else "-it", container, "sudo"] if use_podman else ["sudo"]) + [
+            "pacman", "-S", "--needed", "--asdeps"
+        ] + (["--noconfirm"] if noconfirm else []) + repo_deps
+        if subprocess.run(cmd).returncode != 0:
+            print("Error: failed to install repo dependencies via pacman.", file=sys.stderr)
+            return False
+
+    if aur_deps:
+        helper = None if use_podman else find_aur_helper()
+        if helper:
+            print(f"==> Installing AUR dependencies via {helper}: {', '.join(aur_deps)}")
+            cmd = [helper, "-S", "--needed", "--asdeps"] + (["--noconfirm"] if noconfirm else []) + aur_deps
+            if subprocess.run(cmd).returncode != 0:
+                print(f"Error: failed to install AUR dependencies via {helper}.", file=sys.stderr)
+                return False
+        else:
+            for d in aur_deps:
+                if d == "libdockapp":
+                    libda = resolve_app("libdockapp", apps)
+                    if libda:
+                        print("==> Resolving dependency 'libdockapp' from local PKGBUILD...")
+                        if not build_one(libda, install=True, noconfirm=noconfirm,
+                                         use_podman=use_podman, container=container,
+                                         outdir=outdir, clean=clean):
+                            return False
+                        continue
+                if not install_aur_from_snapshot(d, noconfirm=noconfirm,
+                                                 use_podman=use_podman, container=container):
+                    print(f"Error: failed to install AUR dependency '{d}'.", file=sys.stderr)
+                    return False
+    return True
+
+
+def process_apps(targets: list[dict], apps: list[dict], install: bool = False,
+                 noconfirm: bool = False, use_podman: bool = False,
+                 outdir: Path | None = None, clean: bool = True) -> int:
+    """Build/install target dockapps, resolving repo and AUR deps first."""
+    container = ensure_podman_container() if use_podman else ""
+    if not resolve_and_install_deps(
+        targets, apps, noconfirm=noconfirm, use_podman=use_podman,
+        container=container, outdir=outdir, clean=clean
+    ):
+        return 1
+
+    ok_count = 0
+    fail_list = []
+    for a in targets:
+        if build_one(a, install=install, noconfirm=noconfirm,
+                     use_podman=use_podman, container=container,
+                     outdir=outdir, clean=clean):
+            ok_count += 1
+        else:
+            fail_list.append(a["dir"])
+
+    print(f"\n==> Done: {ok_count} succeeded, {len(fail_list)} failed.")
+    if fail_list:
+        print("Failed:", ", ".join(fail_list))
+        return 1
+    return 0
+
+
+def print_app_list(apps: list[dict], installed: set[str], page: int = 0, page_size: int = 25):
+    start = page * page_size
+    chunk = apps[start:start + page_size]
+    total_pages = max(1, (len(apps) + page_size - 1) // page_size)
+    print(f"\nDockapps ({len(apps)} total) — Page {page + 1}/{total_pages}")
+    print("-" * 78)
+    for idx, a in enumerate(chunk, start=start + 1):
+        mark = "[installed]" if a["pkgname"] in installed else ""
+        desc = (a["pkgdesc"][:40] + "...") if len(a["pkgdesc"]) > 43 else a["pkgdesc"]
+        print(f"{idx:3d}) {a['dir']:18s} {a['pkgver']:8s} {mark:11s} {desc}")
+    print("-" * 78)
+
+
+def parse_selection(tokens: list[str], shown: list[dict], all_apps: list[dict]) -> list[dict]:
+    selected = []
+    seen = set()
+    for tok in tokens:
+        if re.match(r"^\d+-\d+$", tok):
+            lo, hi = map(int, tok.split("-"))
+            for i in range(lo, hi + 1):
+                if 1 <= i <= len(shown):
+                    a = shown[i - 1]
+                    if a["dir"] not in seen:
+                        selected.append(a)
+                        seen.add(a["dir"])
+        elif tok.isdigit():
+            i = int(tok)
+            if 1 <= i <= len(shown):
+                a = shown[i - 1]
+                if a["dir"] not in seen:
+                    selected.append(a)
+                    seen.add(a["dir"])
+        else:
+            a = resolve_app(tok, all_apps)
+            if a and a["dir"] not in seen:
+                selected.append(a)
+                seen.add(a["dir"])
+    return selected
+
+
+def interactive_loop(apps: list[dict], use_podman: bool = False):
+    container = ensure_podman_container() if use_podman else ""
+    shown = list(apps)
+    page = 0
+    page_size = 25
+
+    while True:
+        installed = get_installed_packages(use_podman=use_podman, container=container)
+        print_app_list(shown, installed, page=page, page_size=page_size)
+        print("Commands: <num|range|name> install | b <sel> build | u <sel> uninstall | i <sel> info")
+        print("          /<query> search | a all | n next | p prev | q quit")
+        try:
+            raw = input("dockapps> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not raw:
+            continue
+        if raw in ("q", "quit", "exit"):
+            break
+        if raw == "n":
+            if (page + 1) * page_size < len(shown):
+                page += 1
+            continue
+        if raw == "p":
+            if page > 0:
+                page -= 1
+            continue
+        if raw == "a":
+            shown = list(apps)
+            page = 0
+            continue
+        if raw.startswith("/") or raw.startswith("s "):
+            q = (raw[1:] if raw.startswith("/") else raw[2:]).strip().lower()
+            shown = [a for a in apps if q in a["dir"].lower() or q in a["pkgdesc"].lower()]
+            page = 0
+            continue
+
+        parts = raw.split()
+        cmd = parts[0]
+        if cmd == "i" and len(parts) >= 2:
+            sel = parse_selection(parts[1:], shown, apps)
+            for a in sel:
+                print(f"\nName:        {a['dir']} (pkgname: {a['pkgname']})")
+                print(f"Version:     {a['pkgver']}")
+                print(f"License:     {a['license']}")
+                print(f"Description: {a['pkgdesc']}")
+                print(f"Depends:     {', '.join(a['depends']) or 'none'}")
+                print(f"Makedepends: {', '.join(a['makedepends']) or 'none'}")
+                print(f"PKGBUILD:    {a['path']}")
+            input("\nPress Enter to continue...")
+        elif cmd == "b" and len(parts) >= 2:
+            sel = parse_selection(parts[1:], shown, apps)
+            if sel:
+                process_apps(sel, apps, install=False, use_podman=use_podman)
+            else:
+                print("No matching dockapps.")
+        elif cmd == "u" and len(parts) >= 2:
+            sel = parse_selection(parts[1:], shown, apps)
+            if sel:
+                pkgs = [a["pkgname"] for a in sel]
+                ucmd = (["podman", "exec", "-it", container] if use_podman else ["sudo"]) + ["pacman", "-Rns"] + pkgs
+                subprocess.run(ucmd)
+        else:
+            sel = parse_selection(parts, shown, apps)
+            if sel:
+                process_apps(sel, apps, install=True, use_podman=use_podman)
+            else:
+                print("Unknown command or no matching dockapps.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build and install dockapps from local PKGBUILDs.")
+    parser.add_argument("--podman", action="store_true", help=f"Run build/install inside Podman ({PODMAN_IMAGE})")
+    sub = parser.add_subparsers(dest="command")
+
+    p_list = sub.add_parser("list", help="List available dockapps")
+    p_list.add_argument("--installed", action="store_true", help="Show only installed dockapps")
+    p_list.add_argument("--search", "-s", default="", help="Filter by name or description")
+
+    p_info = sub.add_parser("info", help="Show PKGBUILD info for a dockapp")
+    p_info.add_argument("app")
+
+    p_build = sub.add_parser("build", help="Build dockapp package(s)")
+    p_build.add_argument("apps", nargs="+")
+    p_build.add_argument("--noconfirm", action="store_true")
+    p_build.add_argument("--outdir", type=Path, default=None)
+    p_build.add_argument("--no-clean", action="store_true")
+
+    p_inst = sub.add_parser("install", help="Build and install dockapp package(s)")
+    p_inst.add_argument("apps", nargs="+")
+    p_inst.add_argument("--noconfirm", action="store_true")
+    p_inst.add_argument("--outdir", type=Path, default=None)
+    p_inst.add_argument("--no-clean", action="store_true")
+
+    p_uninst = sub.add_parser("uninstall", help="Uninstall dockapp package(s)")
+    p_uninst.add_argument("apps", nargs="+")
+    p_uninst.add_argument("--noconfirm", action="store_true")
+
+    p_all = sub.add_parser("build-all", help="Build all dockapps")
+    p_all.add_argument("--noconfirm", action="store_true")
+    p_all.add_argument("--outdir", type=Path, default=None)
+
+    args = parser.parse_args()
+    apps = discover_dockapps()
+
+    if not args.command:
+        interactive_loop(apps, use_podman=args.podman)
+        return 0
+
+    if args.command == "list":
+        cname = ensure_podman_container() if args.podman else ""
+        installed = get_installed_packages(use_podman=args.podman, container=cname)
+        q = args.search.lower()
+        filtered = [
+            a for a in apps
+            if (not q or q in a["dir"].lower() or q in a["pkgdesc"].lower())
+            and (not args.installed or a["pkgname"] in installed)
+        ]
+        for a in filtered:
+            mark = "[installed]" if a["pkgname"] in installed else ""
+            print(f"{a['dir']:20s} {a['pkgver']:8s} {mark:11s} {a['pkgdesc']}")
+        print(f"\nTotal: {len(filtered)}")
+        return 0
+
+    if args.command == "info":
+        a = resolve_app(args.app, apps)
+        if not a:
+            print(f"Dockapp not found: {args.app}", file=sys.stderr)
+            return 1
+        print(f"Name:        {a['dir']} (pkgname: {a['pkgname']})")
+        print(f"Version:     {a['pkgver']}")
+        print(f"License:     {a['license']}")
+        print(f"Description: {a['pkgdesc']}")
+        print(f"Depends:     {', '.join(a['depends']) or 'none'}")
+        print(f"Makedepends: {', '.join(a['makedepends']) or 'none'}")
+        print(f"PKGBUILD:    {a['path']}")
+        return 0
+
+    if args.command in ("build", "install"):
+        targets = []
+        for q in args.apps:
+            a = resolve_app(q, apps)
+            if not a:
+                print(f"Dockapp not found: {q}", file=sys.stderr)
+                return 1
+            targets.append(a)
+        return process_apps(
+            targets, apps,
+            install=(args.command == "install"),
+            noconfirm=args.noconfirm,
+            use_podman=args.podman,
+            outdir=args.outdir,
+            clean=not args.no_clean,
+        )
+
+    if args.command == "uninstall":
+        pkgs = []
+        for q in args.apps:
+            a = resolve_app(q, apps)
+            pkgs.append(a["pkgname"] if a else q.lower())
+        cmd = (["podman", "exec", "-i", ensure_podman_container()] if args.podman else ["sudo"]) + ["pacman", "-Rns"]
+        if args.noconfirm:
+            cmd.append("--noconfirm")
+        cmd.extend(pkgs)
+        return subprocess.run(cmd).returncode
+
+    if args.command == "build-all":
+        return process_apps(
+            apps, apps,
+            install=False,
+            noconfirm=args.noconfirm,
+            use_podman=args.podman,
+            outdir=args.outdir,
+            clean=True,
+        )
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

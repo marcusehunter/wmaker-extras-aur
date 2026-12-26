@@ -1,0 +1,11 @@
+Requirements:
+libdockapp (at least version 0.7.0)
+https://www.dockapps.net/libdockapp
+
+Installation:
+autoreconf -i
+./configure
+(or ./configure --with-xpm=foo, where foo is your preferred .xpm)
+make
+make install (as root)
+Edit sample.wmfsmrc and copy it to ~/.wmfsmrc

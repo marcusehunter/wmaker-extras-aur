@@ -1,0 +1,16 @@
+Requirements
+------------------------------------------------------
+	- libdockapp
+	- Xlib
+	- root access for install
+
+Installation
+------------------------------------------------------
+1) Untar/gunzip sources
+	$ tar zxvf cnslock-x.x.x.tar.gz
+
+2) Compilation
+	'./configure'
+	'make'
+	become root (via 'su')
+	'make install'

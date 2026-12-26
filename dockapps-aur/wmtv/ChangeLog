@@ -1,0 +1,89 @@
+version 0.6.7
+-------------
+Date	-	18/4/20
+		-	Use extern when declaring global variables in header
+			file.
+		-	Switch deprecated XKeycodeToKeysym to XkbKeycodeToKeysym
+
+version 0.6.6
+-------------
+Date	-	1/2/16
+		-	Now maintained by the Window Maker Developers Team.
+		-	Update GPL text and Free Software Foundation address.
+		-	Remove trailing whitespace.
+		-	Config file handling.
+		-	Fix calculation of bytes per line.
+		-	Fix security hole.
+		-	Add some French channels.
+		-	Start without user config file.
+		-	Do not shorten user config file.
+		-	Remaining changes from debian package versions 0.6.5-8
+			through 13.
+		-	Fix frequency sent to external program.
+		-	Add new -c option to choose the video4linux device to
+			use.
+		-	Update video4linux include.
+		-	Replace obsolete include of xf86dga.h with Xxf86dga.h.
+		-	Switch to autotools for build.
+		-	Add manpage from Debian.
+		-	Update and tidy up README.
+
+Version 0.6.5
+-------------
+Date	-	25/4/99
+		-	Fixed fullscreen freeze bug
+		-	Change mouse button assignments for launch of external application
+		-	Settings for fullscreen mode in config file
+
+Version 0.6.3b
+--------------
+Date	-	22/4/99
+		-	Releases video device when TV is turned off
+		-	Support for both external TV application and inbuilt fullscreen
+		-	Auto edit of config file for finetune offsets.
+		-   Other bug fixes
+
+Version 0.6.2b
+--------------
+Date	-   25/3/99
+		- 	Added support for fine tune parameters in config file
+		-   Some keyboard bindings in fullscreen
+		-	Mute feature
+		- 	Misc bug fixes
+
+Version 0.6.1b
+--------------
+Date    -   17/3/99
+Changes -   Fixed CPU utilisation hog bug.
+		-   Should now take up less than 1% CPU
+		-   Fixed hanging state for executables
+		-   Other minor bugfixes
+
+Version 0.6b
+------------
+Date	-	15/3/99
+Changes	-	Full Screen Support!
+	-	Changed preset displays for Composite and S-Video
+	-	Changed command line parsing format
+	-	Miscellaneous minor bug fixes
+
+Version 0.5.2b
+--------------
+Date	-	3/3/99
+Changes - 	TV Source bug fixed - Composite and S-Video inputs should work
+		properly now.
+	-	Now supports editing of config file after startup of wmtv.
+		(ie. wmtv's config file will be reread when the TV is turned On)
+	-	Fixed TV Off mode. Clicking and holding down more than 3 seconds
+		during TV On mode or Set Tuner mode would turn wmtv off.
+
+Version 0.5.1b
+--------------
+Date 	-   26/2/99
+Changes - 	Supports 8/16/24/32 depths as opposed to the first version
+        	which only runs on 16 bit displays.
+
+Version 0.5b
+------------
+Date	-	25/2/99
+Changes - 	Initial Public Beta Release

@@ -1,0 +1,12 @@
+/*~
+/aclocal.m4
+/autoconf/
+/autom4te.cache/
+/config.h
+/config.h.in
+/config.log
+/config.status
+/configure
+/Makefile
+/*.o
+/wmbattery

@@ -1,0 +1,46 @@
+# Maintainer: dockapps-aur
+pkgname=wmmemfree
+pkgver=0.8
+pkgrel=1
+pkgdesc='WMMemFree - a dockapp'
+arch=('x86_64' 'i686')
+url='https://www.dockapps.net/wmmemfree'
+license=('GPL-2.0-or-later')
+depends=('libx11' 'libxext' 'libxpm')
+makedepends=()
+source=()
+
+prepare() {
+  rm -rf "$srcdir/$pkgname"
+  mkdir -p "$srcdir/$pkgname"
+  if [[ "$srcdir" != "$startdir/src" ]]; then
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+  else
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name src ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+    mkdir -p "$srcdir/$pkgname/src"
+    find "$startdir/src" -mindepth 1 -maxdepth 1 ! -name "$pkgname" \
+      -exec cp -a {} "$srcdir/$pkgname/src/" \;
+  fi
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  export CFLAGS="${CFLAGS} -fcommon -std=gnu17 -Wno-implicit-function-declaration -Wno-implicit-int -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-return-mismatch"
+  export CXXFLAGS="${CXXFLAGS} -std=gnu++14"
+  make CC="gcc ${CFLAGS}" CXX="g++ ${CXXFLAGS}"
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  mkdir -p "$pkgdir/usr/bin" "$pkgdir/usr/share/man/man1"
+  if make -n install >/dev/null 2>&1; then
+    make DESTDIR="$pkgdir" PREFIX=/usr BINDIR="$pkgdir/usr/bin" MANDIR="$pkgdir/usr/share/man" install || \
+      find . -maxdepth 2 -type f -executable ! -name '*.sh' ! -name 'configure' -exec install -Dm755 {} "$pkgdir/usr/bin/" \;
+  else
+    find . -maxdepth 2 -type f -executable ! -name '*.sh' ! -name 'configure' -exec install -Dm755 {} "$pkgdir/usr/bin/" \;
+  fi
+}

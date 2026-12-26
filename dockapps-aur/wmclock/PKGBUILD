@@ -1,0 +1,50 @@
+# Maintainer: dockapps-aur
+pkgname=wmclock
+pkgver=1.0.16
+pkgrel=1
+pkgdesc='_______________________'
+arch=('x86_64' 'i686')
+url='https://www.dockapps.net/wmclock'
+license=('GPL-2.0-or-later')
+depends=('libx11' 'libxext' 'libxpm')
+makedepends=()
+source=()
+
+prepare() {
+  rm -rf "$srcdir/$pkgname"
+  mkdir -p "$srcdir/$pkgname"
+  if [[ "$srcdir" != "$startdir/src" ]]; then
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+  else
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name src ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+    mkdir -p "$srcdir/$pkgname/src"
+    find "$startdir/src" -mindepth 1 -maxdepth 1 ! -name "$pkgname" \
+      -exec cp -a {} "$srcdir/$pkgname/src/" \;
+  fi
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  export CFLAGS="${CFLAGS} -fcommon -std=gnu17 -Wno-implicit-function-declaration -Wno-implicit-int -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-return-mismatch"
+  export CXXFLAGS="${CXXFLAGS} -std=gnu++14"
+  if [[ ! -x configure ]]; then
+    if [[ -x autogen.sh ]]; then
+      ./autogen.sh || autoreconf -fi
+    elif [[ -x autogen ]]; then
+      ./autogen || autoreconf -fi
+    else
+      autoreconf -fi
+    fi
+  fi
+  ./configure --prefix=/usr --mandir=/usr/share/man 
+  make
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  make DESTDIR="$pkgdir" install
+}

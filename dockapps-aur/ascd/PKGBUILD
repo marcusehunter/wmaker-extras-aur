@@ -1,0 +1,49 @@
+# Maintainer: dockapps-aur
+pkgname=ascd
+pkgver=0.13.2
+pkgrel=1
+pkgdesc='This archive includes the original ascd 0.13.2 archive and the latest'
+arch=('x86_64' 'i686')
+url='https://www.dockapps.net/ascd'
+license=('GPL-2.0-or-later')
+depends=('giflib' 'libjpeg-turbo' 'libpng' 'libtiff' 'libx11' 'libxext' 'libxpm' 'windowmaker')
+makedepends=('imake')
+options=('!lto')
+source=()
+
+prepare() {
+  rm -rf "$srcdir/$pkgname"
+  mkdir -p "$srcdir/$pkgname"
+  if [[ "$srcdir" != "$startdir/src" ]]; then
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+  else
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name src ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+    mkdir -p "$srcdir/$pkgname/src"
+    find "$startdir/src" -mindepth 1 -maxdepth 1 ! -name "$pkgname" \
+      -exec cp -a {} "$srcdir/$pkgname/src/" \;
+  fi
+
+  sed -i 's/<bytesex.h>/<endian.h>/g' "$srcdir/$pkgname/libworkman/include/wm_cdda.h"
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  export CFLAGS="${CFLAGS} -fcommon -std=gnu17 -fPIC -Wno-implicit-function-declaration -Wno-implicit-int -Wno-int-conversion -Wno-incompatible-pointer-types"
+  xmkmf -a
+  find . -name Makefile -exec sed -i 's/^\(CDEBUGFLAGS\|PICFLAGS\|SHLIBCDEBUGFLAGS\) =.*/& -fPIC/' {} +
+  make CC="gcc ${CFLAGS} -fPIC" CDEBUGFLAGS="${CFLAGS}" PICFLAGS="-fPIC" 
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  install -Dm755 ascd/ascd "$pkgdir/usr/bin/ascd"
+  install -Dm755 libworkman/libworkman.so.1.4.2 "$pkgdir/usr/lib/libworkman.so.1.4.2"
+  ln -s libworkman.so.1.4.2 "$pkgdir/usr/lib/libworkman.so.1"
+  ln -s libworkman.so.1.4.2 "$pkgdir/usr/lib/libworkman.so"
+  mkdir -p "$pkgdir/usr/share/AScd"
+  cp -a ascd/themes/* "$pkgdir/usr/share/AScd/" 
+}

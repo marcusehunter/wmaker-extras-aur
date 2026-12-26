@@ -1,0 +1,93 @@
+# Maintainer: marcusehunter
+
+pkgname=wmaker-git-aur
+_gitname=wmaker-crm
+pkgver=0.96.0.r130.g558e67f
+pkgrel=1
+pkgdesc='X11 window manager with a NeXTSTEP look and feel (built from master)'
+arch=('x86_64')
+url='https://www.windowmaker.org/'
+license=('GPL-2.0-or-later AND WTFPL')
+depends=(
+  'bash'
+  'fontconfig'
+  'giflib'
+  'glibc'
+  'imagemagick'
+  'libarchive'
+  'libexif'
+  'libjpeg-turbo'
+  'libjxl'
+  'libpng'
+  'libtiff'
+  'libwebp'
+  'libx11'
+  'libxext'
+  'libxft'
+  'libxinerama'
+  'libxkbfile'
+  'libxmu'
+  'libxpm'
+  'libxrandr'
+  'libxres'
+  'pango'
+  'perl'
+  'xorg-xset'
+)
+makedepends=(
+  'git'
+)
+provides=(
+  'windowmaker'
+  'wmaker'
+)
+conflicts=(
+  'windowmaker'
+  'wmaker'
+  'wmaker-git'
+)
+backup=(
+  'etc/WindowMaker/WMGLOBAL'
+  'etc/WindowMaker/WMRootMenu'
+  'etc/WindowMaker/WMState'
+  'etc/WindowMaker/WMWindowAttributes'
+  'etc/WindowMaker/WindowMaker'
+)
+source=("${_gitname}::git+https://repo.or.cz/wmaker-crm.git#branch=master")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "${_gitname}"
+  git describe --long --tags --abbrev=7 | sed 's/^wmaker-//;s/\([^-]*-g\)/r\1/;s/-/./g'
+}
+
+prepare() {
+  cd "${_gitname}"
+  ./autogen.sh
+}
+
+build() {
+  cd "${_gitname}"
+  export LINGUAS="$(ls po/*.po | sed 's|po/||;s|\.po$||' | sort | tr '\n' ' ')"
+  ./configure \
+    --prefix=/usr \
+    --sysconfdir=/etc \
+    --enable-xinerama \
+    --enable-randr \
+    --enable-usermenu \
+    --enable-modelock \
+    --enable-wmreplace \
+    --localedir=/usr/share/locale \
+    --with-gnustepdir=/usr/lib/GNUstep
+  sed -i -e 's/ -shared / -Wl,-O1,--as-needed\0/g' libtool
+  make V=0
+}
+
+package() {
+  cd "${_gitname}"
+  make DESTDIR="${pkgdir}" install
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -s /usr/lib/GNUstep/Applications/WPrefs.app/WPrefs "${pkgdir}/usr/bin/WPrefs"
+  install -Dm644 COPYING.WTFPL "${pkgdir}/usr/share/licenses/${pkgname}/COPYING.WTFPL"
+  install -Dm644 COPYING "${pkgdir}/usr/share/licenses/${pkgname}/COPYING"
+}

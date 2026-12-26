@@ -1,0 +1,44 @@
+# Maintainer: dockapps-aur
+pkgname=wmglobe
+pkgver=1.0
+pkgrel=1
+pkgdesc='WMGlobe 1.3  -  The Whole Earth spinning on you desktop... as a dockable app'
+arch=('x86_64' 'i686')
+url='https://www.dockapps.net/wmglobe'
+license=('GPL-2.0-or-later')
+depends=('giflib' 'libjpeg-turbo' 'libpng' 'libtiff' 'libx11' 'libxext' 'libxpm' 'windowmaker')
+makedepends=()
+source=()
+
+prepare() {
+  rm -rf "$srcdir/$pkgname"
+  mkdir -p "$srcdir/$pkgname"
+  if [[ "$srcdir" != "$startdir/src" ]]; then
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+  else
+    find "$startdir" -mindepth 1 -maxdepth 1 \
+      ! -name PKGBUILD ! -name .SRCINFO ! -name src ! -name pkg ! -name '*.pkg.tar*' \
+      -exec cp -a {} "$srcdir/$pkgname/" \;
+    mkdir -p "$srcdir/$pkgname/src"
+    find "$startdir/src" -mindepth 1 -maxdepth 1 ! -name "$pkgname" \
+      -exec cp -a {} "$srcdir/$pkgname/src/" \;
+  fi
+}
+
+build() {
+  cd "$srcdir/$pkgname"
+  export CFLAGS="${CFLAGS} -fcommon -std=gnu17 -Wno-implicit-function-declaration -Wno-implicit-int -Wno-int-conversion -Wno-incompatible-pointer-types"
+  if [[ ! -x configure ]]; then
+    ./autogen.sh || autoreconf -fi
+  fi
+  ./configure --prefix=/usr --mandir=/usr/share/man
+  make wmglobe CC="gcc ${CFLAGS}" 
+}
+
+package() {
+  cd "$srcdir/$pkgname"
+  install -Dm755 wmglobe "$pkgdir/usr/bin/wmglobe"
+  install -Dm644 wmglobe.1 "$pkgdir/usr/share/man/man1/wmglobe.1" 
+}
