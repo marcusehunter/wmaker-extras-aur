@@ -1,0 +1,278 @@
+# Maintainer: marcusehunter
+# Bundle PKGBUILD that builds and installs every dockapp in dockapps-aur
+# (including libdockapp) as a single package. Individual PKGBUILDs remain
+# untouched inside each subdirectory for use with ./dockapps-cli.
+
+pkgname=dockapps-aur
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Complete collection of Window Maker dockapps (plus libdockapp) built from dockapps-aur'
+arch=('x86_64' 'i686')
+url='https://www.dockapps.net/'
+license=('GPL-2.0-or-later' 'GPL-3.0-or-later' 'MIT')
+
+depends=(
+  'alsa-lib'
+  'argtable'
+  'cpupower'
+  'curl'
+  'gdbm'
+  'gdk-pixbuf-xlib'
+  'gdk-pixbuf2'
+  'giflib'
+  'glib2'
+  'gnutls'
+  'gtk'
+  'gtk2'
+  'gtk3'
+  'imlib2'
+  'libgcrypt'
+  'libgtop'
+  'libical'
+  'libjpeg-turbo'
+  'libpng'
+  'libsm'
+  'libtiff'
+  'libx11'
+  'libxext'
+  'libxinerama'
+  'libxpm'
+  'libxrandr'
+  'libxxf86dga'
+  'libxxf86vm'
+  'lm_sensors'
+  'openobex'
+  'playerctl'
+  'upower'
+  'v4l-utils'
+  'windowmaker'
+  'xosd'
+)
+makedepends=(
+  'imake'
+  'intltool'
+  'xorg-font-util'
+  'xorg-mkfontscale'
+)
+provides=(
+  'libdockapp'
+)
+conflicts=(
+  'libdockapp'
+)
+options=('!debug')
+source=()
+
+_discover_dockapps() {
+  local d
+  if [[ -f "$startdir/libdockapp/PKGBUILD" ]]; then
+    printf '%s\n' "libdockapp"
+  fi
+  for d in "$startdir"/*/; do
+    d="${d%/}"
+    local name="${d##*/}"
+    [[ "$name" == "libdockapp" || "$name" == "pkg" || "$name" == "src" || "$name" == "__pycache__" ]] && continue
+    [[ -f "$d/PKGBUILD" ]] && printf '%s\n' "$name"
+  done | LC_ALL=C sort -f
+}
+
+_build_single() {
+  local app="$1"
+  local app_startdir="$startdir/$app"
+  local app_srcdir="$srcdir/_src/$app"
+  local app_pkgdir="$srcdir/_stage/$app"
+  local log="$srcdir/_logs/$app.log"
+  local sysroot="$srcdir/_sysroot"
+
+  rm -rf "$app_srcdir" "$app_pkgdir"
+  mkdir -p "$app_srcdir" "$app_pkgdir"
+
+  env -u startdir -u srcdir -u pkgdir bash -euo pipefail -c '
+    app="$1"
+    startdir="$2"
+    srcdir="$3"
+    pkgdir="$4"
+    sysroot="$5"
+    export startdir srcdir pkgdir
+
+    # Keep libdockapp headers/libs visible even when Makefiles ignore CFLAGS/LDFLAGS
+    if [[ "$app" != "libdockapp" && -d "$sysroot/usr" ]]; then
+      export CFLAGS="${CFLAGS:-} -I$sysroot/usr/include"
+      export CXXFLAGS="${CXXFLAGS:-} -I$sysroot/usr/include"
+      export CPPFLAGS="${CPPFLAGS:-} -I$sysroot/usr/include"
+      export LDFLAGS="${LDFLAGS:-} -L$sysroot/usr/lib -Wl,-rpath-link,$sysroot/usr/lib"
+      export C_INCLUDE_PATH="$sysroot/usr/include${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
+      export CPLUS_INCLUDE_PATH="$sysroot/usr/include${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
+      export LIBRARY_PATH="$sysroot/usr/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+      export PKG_CONFIG_PATH="$sysroot/usr/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+      export LD_LIBRARY_PATH="$sysroot/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      export ACLOCAL_PATH="$sysroot/usr/share/aclocal${ACLOCAL_PATH:+:$ACLOCAL_PATH}"
+    fi
+
+    # Pre-create common legacy DESTDIR directories so Makefiles calling
+    # `install prog $(DESTDIR)/bin` do not create a file literally named `bin`.
+    mkdir -p "$pkgdir/bin" "$pkgdir/man/man1" "$pkgdir/share/man/man1"
+
+    # shellcheck disable=SC1090
+    source "$startdir/PKGBUILD"
+
+    # Skip cleanly if any required dependency (outside libdockapp) is missing
+    if (( ${#depends[@]} > 0 )) && [[ "${DOCKAPPS_NO_SKIP:-0}" != "1" ]]; then
+      missing=()
+      for dep in "${depends[@]}"; do
+        [[ "$dep" == "libdockapp" ]] && continue
+        if ! pacman -T "$dep" >/dev/null 2>&1; then
+          missing+=("$dep")
+        fi
+      done
+      if (( ${#missing[@]} > 0 )); then
+        echo "SKIP_DEPS: ${missing[*]}"
+        exit 42
+      fi
+    fi
+
+    declare -F prepare >/dev/null && prepare
+    declare -F build >/dev/null && build
+    if declare -F package >/dev/null; then
+      # Ensure setuid/chown install commands work outside fakeroot during build()
+      if command -v fakeroot >/dev/null 2>&1; then
+        fakeroot bash -euo pipefail -c "
+          startdir=\"\$1\"; srcdir=\"\$2\"; pkgdir=\"\$3\"
+          export startdir srcdir pkgdir
+          source \"\$startdir/PKGBUILD\"
+          package
+        " _ "$startdir" "$srcdir" "$pkgdir"
+      else
+        package
+      fi
+    fi
+
+    # Install libdockapp into the local staging sysroot for subsequent apps
+    if [[ "$app" == "libdockapp" ]]; then
+      mkdir -p "$sysroot"
+      cp -a "$pkgdir"/. "$sysroot"/
+    fi
+  ' _ "$app" "$app_startdir" "$app_srcdir" "$app_pkgdir" "$sysroot" >"$log" 2>&1
+}
+
+build() {
+  rm -rf "$srcdir/_src" "$srcdir/_stage" "$srcdir/_logs" "$srcdir/_sysroot"
+  mkdir -p "$srcdir/_src" "$srcdir/_stage" "$srcdir/_logs" "$srcdir/_sysroot"
+
+  local ok_file="$srcdir/_logs/_ok.txt"
+  local skip_file="$srcdir/_logs/_skipped.txt"
+  local fail_file="$srcdir/_logs/_failed.txt"
+  : >"$ok_file"
+  : >"$skip_file"
+  : >"$fail_file"
+
+  local -a apps=()
+  mapfile -t apps < <(_discover_dockapps)
+  local total="${#apps[@]}"
+  local idx=0
+  local app rc
+
+  msg "Building ${total} dockapps from ${startdir}..."
+  for app in "${apps[@]}"; do
+    idx=$((idx + 1))
+    printf '==> [%3d/%d] %s ... ' "$idx" "$total" "$app"
+    rc=0
+    _build_single "$app" || rc=$?
+    if (( rc == 0 )); then
+      echo "ok"
+      printf '%s\n' "$app" >>"$ok_file"
+    elif (( rc == 42 )); then
+      local reason
+      reason="$(grep '^SKIP_DEPS:' "$srcdir/_logs/$app.log" | tail -n1)"
+      echo "skipped (${reason#SKIP_DEPS: })"
+      printf '%s\t%s\n' "$app" "${reason#SKIP_DEPS: }" >>"$skip_file"
+    else
+      echo "FAILED (see $srcdir/_logs/$app.log)"
+      printf '%s\n' "$app" >>"$fail_file"
+    fi
+  done
+
+  local n_ok n_skip n_fail
+  n_ok="$(wc -l <"$ok_file")"
+  n_skip="$(wc -l <"$skip_file")"
+  n_fail="$(wc -l <"$fail_file")"
+
+  msg "Summary: ${n_ok} succeeded, ${n_skip} skipped (missing deps), ${n_fail} failed."
+  if (( n_fail > 0 )); then
+    warning "Failed dockapps:"
+    sed 's/^/  - /' "$fail_file"
+    if [[ "${DOCKAPPS_STRICT:-0}" == "1" ]]; then
+      error "DOCKAPPS_STRICT=1 is set; aborting due to build failures."
+      return 1
+    fi
+  fi
+}
+
+package() {
+  local ok_file="$srcdir/_logs/_ok.txt"
+  local skip_file="$srcdir/_logs/_skipped.txt"
+  local fail_file="$srcdir/_logs/_failed.txt"
+  local collisions_file="$srcdir/_logs/_collisions.txt"
+  : >"$collisions_file"
+
+  mkdir -p "$pkgdir/usr/share/doc/$pkgname"
+
+  local app rel target
+  while IFS= read -r app; do
+    [[ -z "$app" ]] && continue
+    local stage="$srcdir/_stage/$app"
+    [[ -d "$stage" ]] || continue
+
+    while IFS= read -r -d '' src_file; do
+      rel="${src_file#"$stage"/}"
+      case "$rel" in
+        bin/*) rel="usr/$rel" ;;
+        man/*) rel="usr/share/$rel" ;;
+        share/man/*) rel="usr/$rel" ;;
+        usr/local/bin/*) rel="usr/bin/${rel#usr/local/bin/}" ;;
+        usr/local/man/*) rel="usr/share/man/${rel#usr/local/man/}" ;;
+      esac
+      target="$pkgdir/$rel"
+      if [[ -e "$target" || -L "$target" ]]; then
+        printf '%s\t%s\n' "$app" "$rel" >>"$collisions_file"
+        continue
+      fi
+      mkdir -p "$(dirname "$target")"
+      cp -a "$src_file" "$target"
+    done < <(find "$stage" \( -type f -o -type l \) -print0)
+  done <"$ok_file"
+
+  # Record manifest of included, skipped, and failed apps
+  {
+    echo "# dockapps-aur build manifest"
+    echo
+    echo "## Installed ($(wc -l <"$ok_file"))"
+    sed 's/^/- /' "$ok_file"
+    echo
+    echo "## Skipped - missing optional deps ($(wc -l <"$skip_file"))"
+    if [[ -s "$skip_file" ]]; then
+      awk -F'\t' '{print "- " $1 " (missing: " $2 ")"}' "$skip_file"
+    else
+      echo "- none"
+    fi
+    echo
+    echo "## Failed ($(wc -l <"$fail_file"))"
+    if [[ -s "$fail_file" ]]; then
+      sed 's/^/- /' "$fail_file"
+    else
+      echo "- none"
+    fi
+    echo
+    echo "## File collisions skipped ($(wc -l <"$collisions_file"))"
+    if [[ -s "$collisions_file" ]]; then
+      awk -F'\t' '{print "- " $2 " (from " $1 ")"}' "$collisions_file"
+    else
+      echo "- none"
+    fi
+  } >"$pkgdir/usr/share/doc/$pkgname/MANIFEST"
+
+  if [[ -s "$collisions_file" ]]; then
+    warning "File collisions detected and kept from first app (see /usr/share/doc/$pkgname/MANIFEST):"
+    awk -F'\t' '{print "  - " $2 " (" $1 ")"}' "$collisions_file"
+  fi
+}

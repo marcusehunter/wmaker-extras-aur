@@ -19,8 +19,7 @@ Arch Linux packaging for Window Maker built directly from upstream's `master` br
 
 - **`PKGBUILD` & `.SRCINFO`** — Builds `wmaker-git-aur` from `https://repo.or.cz/wmaker-crm.git#branch=master` with all core features, X extensions, image formats, Pango, and `.po` translations enabled.
 - **`upstream/`** — Snapshot of the upstream Window Maker source tree for diffing, dependency auditing, and license syncing (now tracked directly as regular files rather than a Git submodule).
-- **`update.sh`** — Maintenance script supporting `--skip-test` and `--test-only` to check upstream changes, sync licenses, update `pkgver`/`.SRCINFO`, and run a Podman build/conflict test against official `extra/windowmaker`.
-  > **Note:** `update.sh`'s upstream-pull step still expects `upstream/` to be a Git submodule. Because this repo now tracks `upstream/` directly, `--test-only` works as-is while pulling upstream updates needs either a submodule or manual refresh.
+- **`update.sh`** — Maintenance script to check upstream changes, sync licenses, update `pkgver`/`.SRCINFO`, and test the package in Podman (`--skip-test`, `--test-only`).
 - **`LICENSE` & `COPYING.WTFPL`** — Preserved upstream license files.
 
 ### Quick Install
@@ -56,6 +55,37 @@ Includes libraries, tools, and classic dockapps across categories such as:
 - **Desktop utilities & launchers:** `buttonmaker`, `cnslock`, `fookb`, `wmappkill`, `wmArchUp`, `wmbutton`, `wmcalc`, `wmcapshare`, `wmcliphist`, `wmcp`, `wmframepic`, `wmgrabimage`, `wmjiface`, `wmkeys`, `wmmenu`, `wmmisc`, `wmpager`, `wmressel`, `wmshutdown`, `wmsm.app`, `wmswallow`, `wmthemech`, `wmtrash`, `wmxres`, `wmxss`
 - **Games & amusements:** `washerdryer`, `wmcube`, `wmdots`, `wmfortune`, `wmglobe`, `wmMatrix`, `wmomikuzi`, `wmtetris`, `wmtictactoe`
 - **Libraries & CLI tooling:** `libdockapp` (directory), `dockapps-cli` (Python CLI script)
+
+### Bundle Package (`dockapps-aur/PKGBUILD`)
+
+Builds `libdockapp` and the dockapps into a single `dockapps-aur` package (individual `<app>/PKGBUILD` files remain intact for `dockapps-cli`).
+
+```bash
+cd dockapps-aur
+makepkg -si
+```
+
+> Requires `base-devel` and an AUR helper (e.g. `paru` or `yay`) for `gtk`, `gtk2`, `libxxf86dga`, and `openobex`.
+
+### Individual Management (`dockapps-cli`)
+
+Use [`dockapps-aur/dockapps-cli`](dockapps-aur/dockapps-cli) to browse, inspect, build, install, or remove dockapps individually or manage the bundle:
+
+```bash
+./dockapps-aur/dockapps-cli                       # interactive browser
+./dockapps-aur/dockapps-cli list [--installed|--missing] [--json]
+./dockapps-aur/dockapps-cli search <query>
+./dockapps-aur/dockapps-cli info <app> [--json]
+./dockapps-aur/dockapps-cli deps [app...] [--json]
+./dockapps-aur/dockapps-cli build <app...|all> [--podman] [--outdir DIR]
+./dockapps-aur/dockapps-cli install <app...|all> [--podman]
+./dockapps-aur/dockapps-cli uninstall <app...> [--podman]
+./dockapps-aur/dockapps-cli bundle status|build|install|uninstall [--podman]
+./dockapps-aur/dockapps-cli doctor [--podman] [--json]
+./dockapps-aur/dockapps-cli clean [--dry-run]
+```
+
+> Pass `--podman` to run operations inside a Podman container instead of the host.
 
 ### General Build Instructions
 
